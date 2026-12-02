@@ -1,9 +1,10 @@
 import { ERROR_CODES } from '../../../shared/constants/api';
-import type {
-  AdminAwardItem,
-  BulkAwardRow,
-  CreateManualAwardInput,
-  ImportAwardsFromParticipantsInput,
+import {
+  STANDALONE_AWARD_EVENT_SLUG,
+  type AdminAwardItem,
+  type BulkAwardRow,
+  type CreateManualAwardInput,
+  type ImportAwardsFromParticipantsInput,
 } from '../../../shared/schemas/awards';
 import { sanitizeSpreadsheetCell } from '../../../shared/utils/csv-awards';
 import { buildSafeDocumentFilename } from '../../../shared/utils/numbering';
@@ -15,9 +16,12 @@ import {
   generateOpaqueToken,
 } from '../../security/crypto';
 import { insertAuditLog } from '../auth/repository';
+import { findEventRowById } from '../events/repository';
 import { allocateNextDocumentNumber, findNumberingRuleById } from '../numbering/repository';
 import {
-  findAwardEventTemplateById,
+  ensureAwardEventTemplateLink,
+  ensureStandaloneAwardEvent,
+  findAwardTemplateVersionById,
   findParticipantsByIdsForEvent,
   listAdminAwardRows,
 } from './repository';
@@ -30,6 +34,72 @@ function slugifyKey(raw: string): string {
     .slice(0, 40);
 }
 
+async function resolveAwardIssuanceContext(
+  db: D1Database,
+  params: {
+    eventId?: string | null;
+    templateVersionId: string;
+    numberingRuleId: string;
+    adminId: string;
+  },
+): Promise<{
+  eventId: string;
+  eventCode: string;
+  eventTemplateId: string;
+  templateVersionId: string;
+  numberingRuleId: string;
+  templateName: string;
+}> {
+  const tpl = await findAwardTemplateVersionById(db, params.templateVersionId);
+  if (!tpl) {
+    throw new AppError(
+      ERROR_CODES.NOT_FOUND,
+      'Template piagam aktif tidak ditemukan. Pastikan tipe template adalah Piagam (award).',
+      404,
+    );
+  }
+
+  const rule = await findNumberingRuleById(db, params.numberingRuleId);
+  if (!rule) {
+    throw new AppError(ERROR_CODES.NOT_FOUND, 'Aturan penomoran tidak ditemukan.', 404);
+  }
+
+  let eventId: string;
+  let eventCode: string;
+  if (params.eventId) {
+    const ev = await findEventRowById(db, params.eventId);
+    if (!ev) {
+      throw new AppError(
+        ERROR_CODES.EVENT_NOT_FOUND,
+        'Kegiatan yang dipilih tidak ditemukan.',
+        404,
+      );
+    }
+    eventId = ev.id;
+    eventCode = ev.event_code;
+  } else {
+    const standalone = await ensureStandaloneAwardEvent(db, params.adminId);
+    eventId = standalone.id;
+    eventCode = standalone.eventCode;
+  }
+
+  const eventTemplateId = await ensureAwardEventTemplateLink(db, {
+    eventId,
+    templateVersionId: tpl.templateVersionId,
+    numberingRuleId: rule.id,
+    categoryName: tpl.templateName,
+  });
+
+  return {
+    eventId,
+    eventCode,
+    eventTemplateId,
+    templateVersionId: tpl.templateVersionId,
+    numberingRuleId: rule.id,
+    templateName: tpl.templateName,
+  };
+}
+
 async function createAwardDocumentRecord(
   env: WorkerEnv,
   params: {
@@ -38,6 +108,7 @@ async function createAwardDocumentRecord(
     eventTemplateId: string;
     templateVersionId: string;
     numberingRuleId: string;
+    templateName: string;
     participantId: string | null;
     issuanceKey: string;
     row: BulkAwardRow;
@@ -65,11 +136,7 @@ async function createAwardDocumentRecord(
 
   const rule = await findNumberingRuleById(db, params.numberingRuleId);
   if (!rule) {
-    throw new AppError(
-      ERROR_CODES.NOT_FOUND,
-      'Aturan penomoran template piagam tidak ditemukan.',
-      404,
-    );
+    throw new AppError(ERROR_CODES.NOT_FOUND, 'Aturan penomoran piagam tidak ditemukan.', 404);
   }
 
   const { documentNumber } = await allocateNextDocumentNumber(db, {
@@ -78,16 +145,34 @@ async function createAwardDocumentRecord(
     eventCode: params.eventCode,
   });
 
-  const cleanName = sanitizeSpreadsheetCell(params.row.recipientName);
-  const cleanCategory = sanitizeSpreadsheetCell(params.row.awardCategory);
-  const cleanInstitution = sanitizeSpreadsheetCell(params.row.institution ?? '');
-  const cleanNotes = sanitizeSpreadsheetCell(params.row.notes ?? '');
-  const cleanEmail = (params.row.email ?? '').trim().toLowerCase();
+  const sanitizedCustom: Record<string, string> = {};
+  for (const [rawKey, rawVal] of Object.entries(params.row.customFields ?? {})) {
+    const key = rawKey.trim().toLowerCase();
+    if (!key) continue;
+    sanitizedCustom[key] = sanitizeSpreadsheetCell(rawVal);
+  }
+
+  const cleanName = sanitizeSpreadsheetCell(
+    params.row.recipientName || sanitizedCustom.nama_lengkap || sanitizedCustom.nama || '',
+  );
+  const cleanCategory = sanitizeSpreadsheetCell(
+    params.row.awardCategory ||
+      sanitizedCustom.kategori_penghargaan ||
+      sanitizedCustom.peran ||
+      params.templateName,
+  );
+  const cleanInstitution = sanitizeSpreadsheetCell(
+    params.row.institution || sanitizedCustom.instansi || sanitizedCustom.unit_kerja || '',
+  );
+  const cleanNotes = sanitizeSpreadsheetCell(params.row.notes || sanitizedCustom.keterangan || '');
+  const cleanEmail = (params.row.email || sanitizedCustom.email || '').trim().toLowerCase();
 
   const payloadObj: Record<string, string> = {
+    ...sanitizedCustom,
     nama_lengkap: cleanName,
+    nama: sanitizedCustom.nama || cleanName,
     kategori_penghargaan: cleanCategory,
-    peran: cleanCategory,
+    peran: sanitizedCustom.peran || cleanCategory,
     instansi: cleanInstitution,
     keterangan: cleanNotes,
     ...(cleanEmail ? { email: cleanEmail } : {}),
@@ -177,26 +262,16 @@ export async function issueManualAward(
   params: { input: CreateManualAwardInput; adminId: string; requestId: string },
 ): Promise<{ documentId: string; documentNumber: string; jobId: string }> {
   const db = env.DB!;
-  const link = await findAwardEventTemplateById(
-    db,
-    params.input.eventId,
-    params.input.eventTemplateId,
-  );
-  if (!link) {
-    throw new AppError(
-      ERROR_CODES.NOT_FOUND,
-      'Template piagam aktif tidak ditemukan pada kegiatan tersebut.',
-      404,
-    );
-  }
+  const ctx = await resolveAwardIssuanceContext(db, {
+    eventId: params.input.eventId,
+    templateVersionId: params.input.templateVersionId,
+    numberingRuleId: params.input.numberingRuleId,
+    adminId: params.adminId,
+  });
 
-  const issuanceKey = `award:manual:${link.eventId}:${link.eventTemplateId}:${crypto.randomUUID()}`;
+  const issuanceKey = `award:manual:${ctx.eventId}:${ctx.eventTemplateId}:${crypto.randomUUID()}`;
   const result = await createAwardDocumentRecord(env, {
-    eventId: link.eventId,
-    eventCode: link.eventCode,
-    eventTemplateId: link.eventTemplateId,
-    templateVersionId: link.templateVersionId,
-    numberingRuleId: link.numberingRuleId,
+    ...ctx,
     participantId: null,
     issuanceKey,
     row: params.input,
@@ -210,8 +285,8 @@ export async function issueManualAward(
     entityType: 'document',
     entityId: result.documentId,
     changeSummary: {
-      eventId: link.eventId,
-      awardCategory: params.input.awardCategory,
+      eventId: ctx.eventId,
+      awardCategory: params.input.awardCategory || ctx.templateName,
       documentNumber: result.documentNumber,
     },
     requestId: params.requestId,
@@ -227,32 +302,27 @@ export async function issueManualAward(
 export async function bulkImportAwards(
   env: WorkerEnv,
   params: {
-    eventId: string;
-    eventTemplateId: string;
+    eventId?: string | null;
+    templateVersionId: string;
+    numberingRuleId: string;
     rows: BulkAwardRow[];
     adminId: string;
     requestId: string;
   },
 ): Promise<{ issuedCount: number; jobIds: string[] }> {
   const db = env.DB!;
-  const link = await findAwardEventTemplateById(db, params.eventId, params.eventTemplateId);
-  if (!link) {
-    throw new AppError(
-      ERROR_CODES.NOT_FOUND,
-      'Template piagam aktif tidak ditemukan pada kegiatan tersebut.',
-      404,
-    );
-  }
+  const ctx = await resolveAwardIssuanceContext(db, {
+    eventId: params.eventId,
+    templateVersionId: params.templateVersionId,
+    numberingRuleId: params.numberingRuleId,
+    adminId: params.adminId,
+  });
 
   const jobIds: string[] = [];
   for (const row of params.rows) {
-    const issuanceKey = `award:bulk:${link.eventId}:${link.eventTemplateId}:${crypto.randomUUID()}`;
+    const issuanceKey = `award:bulk:${ctx.eventId}:${ctx.eventTemplateId}:${crypto.randomUUID()}`;
     const created = await createAwardDocumentRecord(env, {
-      eventId: link.eventId,
-      eventCode: link.eventCode,
-      eventTemplateId: link.eventTemplateId,
-      templateVersionId: link.templateVersionId,
-      numberingRuleId: link.numberingRuleId,
+      ...ctx,
       participantId: null,
       issuanceKey,
       row,
@@ -266,7 +336,7 @@ export async function bulkImportAwards(
     actorType: 'admin',
     action: 'award.bulk_import',
     entityType: 'event',
-    entityId: link.eventId,
+    entityId: ctx.eventId,
     changeSummary: { issuedCount: jobIds.length },
     requestId: params.requestId,
   });
@@ -287,18 +357,12 @@ export async function importAwardsFromParticipants(
     throw new AppError(ERROR_CODES.INTERNAL_ERROR, 'Kunci enkripsi data belum dikonfigurasi.', 500);
   }
 
-  const link = await findAwardEventTemplateById(
-    db,
-    params.input.eventId,
-    params.input.eventTemplateId,
-  );
-  if (!link) {
-    throw new AppError(
-      ERROR_CODES.NOT_FOUND,
-      'Template piagam aktif tidak ditemukan pada kegiatan tersebut.',
-      404,
-    );
-  }
+  const ctx = await resolveAwardIssuanceContext(db, {
+    eventId: params.input.eventId,
+    templateVersionId: params.input.templateVersionId,
+    numberingRuleId: params.input.numberingRuleId,
+    adminId: params.adminId,
+  });
 
   const participants = await findParticipantsByIdsForEvent(
     db,
@@ -328,16 +392,23 @@ export async function importAwardsFromParticipants(
       continue;
     }
 
+    // Carry forward all dynamic fields from participant registration + any admin customFields
+    const inheritedCustomFields: Record<string, string> = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (typeof v === 'string' || typeof v === 'number') {
+        inheritedCustomFields[k.toLowerCase()] = String(v);
+      }
+    }
+    for (const [k, v] of Object.entries(params.input.customFields ?? {})) {
+      if (v.trim()) inheritedCustomFields[k.toLowerCase()] = v.trim();
+    }
+
     const email = typeof data.email === 'string' ? data.email.trim() : '';
     const institution = String(data.instansi ?? data.unit_kerja ?? '').trim();
 
-    const issuanceKey = `award:participant:${link.eventId}:${p.id}:${link.eventTemplateId}:${catSlug}`;
+    const issuanceKey = `award:participant:${ctx.eventId}:${p.id}:${ctx.eventTemplateId}:${catSlug}`;
     const created = await createAwardDocumentRecord(env, {
-      eventId: link.eventId,
-      eventCode: link.eventCode,
-      eventTemplateId: link.eventTemplateId,
-      templateVersionId: link.templateVersionId,
-      numberingRuleId: link.numberingRuleId,
+      ...ctx,
       participantId: p.id,
       issuanceKey,
       row: {
@@ -346,6 +417,7 @@ export async function importAwardsFromParticipants(
         institution,
         email,
         notes: params.input.notes ?? '',
+        customFields: inheritedCustomFields,
       },
       adminId: params.adminId,
     });
@@ -362,7 +434,7 @@ export async function importAwardsFromParticipants(
     actorType: 'admin',
     action: 'award.import_from_participants',
     entityType: 'event',
-    entityId: link.eventId,
+    entityId: ctx.eventId,
     changeSummary: {
       issuedCount: jobIds.length,
       skippedCount,
@@ -399,11 +471,13 @@ export async function getAdminAwardsList(
       }
     }
 
+    const isStandalone = row.event_slug === STANDALONE_AWARD_EVENT_SLUG;
     items.push({
       id: row.id,
       publicId: row.public_id,
       eventId: row.event_id,
-      eventTitle: row.event_title,
+      eventTitle: isStandalone ? 'Piagam Mandiri' : row.event_title,
+      isStandalone,
       documentNumber: row.document_number,
       verificationCode: row.verification_code,
       recipientName,

@@ -126,7 +126,7 @@ export async function listEvents(
     status?: string;
   },
 ): Promise<{ items: AdminEventItem[]; total: number }> {
-  const conditions: string[] = [];
+  const conditions: string[] = [`e.slug != '__internal-piagam-mandiri__'`];
   const binds: unknown[] = [];
 
   if (params.search) {

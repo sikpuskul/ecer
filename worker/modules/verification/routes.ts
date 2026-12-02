@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { STANDALONE_AWARD_EVENT_SLUG } from '../../../shared/schemas/awards';
 import type { PublicVerificationResult } from '../../../shared/schemas/recovery';
 import type { TemplateDocumentType } from '../../../shared/schemas/templates';
 import { maskRecipientName } from '../../../shared/utils/masking';
@@ -27,7 +28,7 @@ export function createVerificationRoutes() {
       .prepare(
         `SELECT d.document_number, d.document_type, d.document_status,
                 d.recipient_data_encrypted, d.issued_at, d.revoked_at, d.revoked_reason,
-                e.title AS event_title, e.organizer,
+                e.title AS event_title, e.slug AS event_slug, e.organizer,
                 COALESCE(r.revision_number, 1) AS revision_number
          FROM documents d
          INNER JOIN events e ON e.id = d.event_id
@@ -45,6 +46,7 @@ export function createVerificationRoutes() {
         revoked_at: string | null;
         revoked_reason: string | null;
         event_title: string;
+        event_slug: string;
         organizer: string;
         revision_number: number;
       }>();
@@ -58,6 +60,7 @@ export function createVerificationRoutes() {
     const shouldMask = settings.public_verification_mask_name !== 'false';
 
     let recipientName = 'Penerima Terdaftar';
+    let awardCategoryLabel = '';
     if (c.env.DATA_ENCRYPTION_KEY) {
       try {
         const raw = await decryptSensitiveData(row.recipient_data_encrypted, {
@@ -68,17 +71,23 @@ export function createVerificationRoutes() {
         if (fullName) {
           recipientName = shouldMask ? maskRecipientName(fullName) : fullName;
         }
+        awardCategoryLabel = String(parsed.kategori_penghargaan ?? parsed.peran ?? '').trim();
       } catch {
         recipientName = 'Penerima Terdaftar';
       }
     }
+
+    const displayEventTitle =
+      row.event_slug === STANDALONE_AWARD_EVENT_SLUG
+        ? awardCategoryLabel || 'Piagam Penghargaan'
+        : row.event_title;
 
     if (row.document_status === 'revoked') {
       const revoked: PublicVerificationResult = {
         state: 'REVOKED',
         documentNumber: row.document_number,
         recipientName,
-        eventTitle: row.event_title,
+        eventTitle: displayEventTitle,
         documentType: row.document_type,
         issuedAt: row.issued_at,
         organizer: row.organizer,
@@ -92,7 +101,7 @@ export function createVerificationRoutes() {
       const unavailable: PublicVerificationResult = {
         state: 'UNAVAILABLE',
         documentNumber: row.document_number,
-        eventTitle: row.event_title,
+        eventTitle: displayEventTitle,
       };
       return c.json({ success: true as const, data: unavailable, requestId }, 200);
     }

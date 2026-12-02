@@ -1,99 +1,244 @@
-import type { AwardTemplateOption } from '../../../shared/schemas/awards';
+import {
+  STANDALONE_AWARD_EVENT_SLUG,
+  type AwardDynamicField,
+  type AwardTemplateOption,
+} from '../../../shared/schemas/awards';
+import type {
+  PlaceholderMappingEntry,
+  TemplateValidationStatus,
+} from '../../../shared/schemas/templates';
 import type { DocumentRow } from '../documents/repository';
 
-export async function listAwardEventTemplates(
-  db: D1Database,
-  eventId?: string,
-): Promise<AwardTemplateOption[]> {
-  const where = eventId
-    ? `WHERE et.is_active = 1 AND t.document_type = 'award' AND et.event_id = ?1`
-    : `WHERE et.is_active = 1 AND t.document_type = 'award'`;
+function humanizePlaceholder(key: string): string {
+  return key.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
 
-  const stmt = db.prepare(
-    `SELECT et.id AS event_template_id, et.event_id, e.title AS event_title, e.event_code,
-            t.name AS template_name, et.template_version_id, et.numbering_rule_id
-     FROM event_templates et
-     INNER JOIN events e ON e.id = et.event_id
-     INNER JOIN template_versions tv ON tv.id = et.template_version_id
-     INNER JOIN templates t ON t.id = tv.template_id
-     ${where}
-     ORDER BY e.event_start_at DESC, et.sort_order ASC`,
-  );
+function extractDynamicFieldsFromMapping(
+  mappingJson: string,
+  placeholdersJson: string,
+): AwardDynamicField[] {
+  const fields: AwardDynamicField[] = [];
+  const seen = new Set<string>();
 
-  const res = eventId
-    ? await stmt.bind(eventId).all<{
-        event_template_id: string;
-        event_id: string;
-        event_title: string;
-        event_code: string;
-        template_name: string;
-        template_version_id: string;
-        numbering_rule_id: string;
-      }>()
-    : await stmt.all<{
-        event_template_id: string;
-        event_id: string;
-        event_title: string;
-        event_code: string;
-        template_name: string;
-        template_version_id: string;
-        numbering_rule_id: string;
-      }>();
+  try {
+    const mappings = JSON.parse(mappingJson) as PlaceholderMappingEntry[];
+    if (Array.isArray(mappings) && mappings.length > 0) {
+      for (const m of mappings) {
+        if (m.source !== 'participant_input') continue;
+        const sourceKey = (m.sourceKey || m.placeholder).trim().toLowerCase();
+        if (!sourceKey || seen.has(sourceKey)) continue;
+        seen.add(sourceKey);
+        fields.push({
+          key: m.placeholder.trim().toLowerCase(),
+          sourceKey,
+          label: humanizePlaceholder(m.placeholder),
+        });
+      }
+      return fields;
+    }
+  } catch {
+    // fall back to placeholders_json
+  }
+
+  try {
+    const placeholders = JSON.parse(placeholdersJson) as string[];
+    const autoSkipped = new Set([
+      'qr_code',
+      'nomor_sertifikat',
+      'nomor_piagam',
+      'nomor_dokumen',
+      'tanggal_terbit',
+      'nama_kegiatan',
+      'tanggal_kegiatan',
+      'lokasi_kegiatan',
+      'penyelenggara',
+    ]);
+    for (const raw of placeholders) {
+      const ph = String(raw).trim().toLowerCase();
+      if (!ph || autoSkipped.has(ph) || seen.has(ph)) continue;
+      seen.add(ph);
+      fields.push({ key: ph, sourceKey: ph, label: humanizePlaceholder(ph) });
+    }
+  } catch {
+    // ignore malformed json
+  }
+
+  return fields;
+}
+
+/**
+ * Lists all active Google Docs templates with document_type = 'award' and their latest version
+ * (no need to pre-link in Form Builder!).
+ */
+export async function listStandaloneAwardTemplates(db: D1Database): Promise<AwardTemplateOption[]> {
+  const res = await db
+    .prepare(
+      `SELECT t.id AS template_id, t.name AS template_name,
+              tv.id AS template_version_id, tv.version_number,
+              tv.validation_status, tv.placeholders_json, tv.mapping_schema_json
+       FROM templates t
+       INNER JOIN template_versions tv ON tv.id = (
+         SELECT tv2.id FROM template_versions tv2
+         WHERE tv2.template_id = t.id
+         ORDER BY tv2.version_number DESC
+         LIMIT 1
+       )
+       WHERE t.is_active = 1 AND t.document_type = 'award'
+       ORDER BY t.updated_at DESC`,
+    )
+    .all<{
+      template_id: string;
+      template_name: string;
+      template_version_id: string;
+      version_number: number;
+      validation_status: TemplateValidationStatus;
+      placeholders_json: string;
+      mapping_schema_json: string;
+    }>();
 
   return (res.results ?? []).map((r) => ({
-    eventTemplateId: r.event_template_id,
-    eventId: r.event_id,
-    eventTitle: r.event_title,
-    eventCode: r.event_code,
+    templateId: r.template_id,
     templateName: r.template_name,
     templateVersionId: r.template_version_id,
-    numberingRuleId: r.numbering_rule_id,
+    versionNumber: Number(r.version_number ?? 1),
+    validationStatus: r.validation_status,
+    dynamicFields: extractDynamicFieldsFromMapping(r.mapping_schema_json, r.placeholders_json),
   }));
 }
 
-export async function findAwardEventTemplateById(
+export async function findAwardTemplateVersionById(
   db: D1Database,
-  eventId: string,
-  eventTemplateId: string,
-): Promise<AwardTemplateOption | null> {
+  templateVersionId: string,
+): Promise<{
+  templateId: string;
+  templateName: string;
+  templateVersionId: string;
+  validationStatus: TemplateValidationStatus;
+} | null> {
   const r = await db
     .prepare(
-      `SELECT et.id AS event_template_id, et.event_id, e.title AS event_title, e.event_code,
-              t.name AS template_name, et.template_version_id, et.numbering_rule_id
-       FROM event_templates et
-       INNER JOIN events e ON e.id = et.event_id
-       INNER JOIN template_versions tv ON tv.id = et.template_version_id
+      `SELECT t.id AS template_id, t.name AS template_name,
+              tv.id AS template_version_id, tv.validation_status
+       FROM template_versions tv
        INNER JOIN templates t ON t.id = tv.template_id
-       WHERE et.id = ?1 AND et.event_id = ?2 AND et.is_active = 1 AND t.document_type = 'award'
+       WHERE tv.id = ?1 AND t.is_active = 1 AND t.document_type = 'award'
        LIMIT 1`,
     )
-    .bind(eventTemplateId, eventId)
+    .bind(templateVersionId)
     .first<{
-      event_template_id: string;
-      event_id: string;
-      event_title: string;
-      event_code: string;
+      template_id: string;
       template_name: string;
       template_version_id: string;
-      numbering_rule_id: string;
+      validation_status: TemplateValidationStatus;
     }>();
 
   if (!r) return null;
   return {
-    eventTemplateId: r.event_template_id,
-    eventId: r.event_id,
-    eventTitle: r.event_title,
-    eventCode: r.event_code,
+    templateId: r.template_id,
     templateName: r.template_name,
     templateVersionId: r.template_version_id,
-    numberingRuleId: r.numbering_rule_id,
+    validationStatus: r.validation_status,
   };
+}
+
+/**
+ * Ensures the hidden internal container event exists for standalone awards (never visible publicly).
+ */
+export async function ensureStandaloneAwardEvent(
+  db: D1Database,
+  adminId: string,
+): Promise<{ id: string; eventCode: string; title: string }> {
+  const existing = await db
+    .prepare(`SELECT id, event_code, title FROM events WHERE slug = ?1 LIMIT 1`)
+    .bind(STANDALONE_AWARD_EVENT_SLUG)
+    .first<{ id: string; event_code: string; title: string }>();
+
+  if (existing) {
+    return { id: existing.id, eventCode: existing.event_code, title: existing.title };
+  }
+
+  const cat = await db
+    .prepare(
+      `SELECT id FROM event_categories
+       WHERE slug = 'penghargaan' OR is_active = 1
+       ORDER BY CASE WHEN slug = 'penghargaan' THEN 0 ELSE 1 END
+       LIMIT 1`,
+    )
+    .first<{ id: string }>();
+
+  const eventId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+  const categoryId = cat?.id ?? 'cat-penghargaan';
+
+  await db
+    .prepare(
+      `INSERT INTO events (
+         id, category_id, slug, event_code, title, description, organizer, location,
+         flyer_key, event_start_at, event_end_at, lifecycle_status,
+         attendance_mode, issuance_mode, unique_key_field, search_key_field,
+         email_config_json, retention_config_json, created_by, updated_by, created_at, updated_at
+       ) VALUES (
+         ?1, ?2, ?3, 'PIAGAM', 'Piagam Penghargaan Mandiri',
+         'Container internal sistem untuk penerbitan piagam mandiri khusus admin.',
+         'Puskesmas Sumbermanjing Kulon', '',
+         NULL, ?4, ?4, 'draft',
+         'open', 'auto', 'nama_lengkap', 'nama_lengkap',
+         '{}', '{}', ?5, ?5, ?4, ?4
+       )`,
+    )
+    .bind(eventId, categoryId, STANDALONE_AWARD_EVENT_SLUG, nowIso, adminId)
+    .run();
+
+  return { id: eventId, eventCode: 'PIAGAM', title: 'Piagam Penghargaan Mandiri' };
+}
+
+/**
+ * Auto-links (or reuses) an active event_templates entry so admins don't need to link manually in Form Builder.
+ */
+export async function ensureAwardEventTemplateLink(
+  db: D1Database,
+  params: {
+    eventId: string;
+    templateVersionId: string;
+    numberingRuleId: string;
+    categoryName: string;
+  },
+): Promise<string> {
+  const existing = await db
+    .prepare(
+      `SELECT id FROM event_templates
+       WHERE event_id = ?1 AND template_version_id = ?2 AND numbering_rule_id = ?3 AND is_active = 1
+       LIMIT 1`,
+    )
+    .bind(params.eventId, params.templateVersionId, params.numberingRuleId)
+    .first<{ id: string }>();
+
+  if (existing) return existing.id;
+
+  const linkId = crypto.randomUUID();
+  await db
+    .prepare(
+      `INSERT INTO event_templates (
+         id, event_id, template_version_id, numbering_rule_id, category_name,
+         eligibility_json, sort_order, is_active
+       ) VALUES (?1, ?2, ?3, ?4, ?5, '{}', 0, 1)`,
+    )
+    .bind(
+      linkId,
+      params.eventId,
+      params.templateVersionId,
+      params.numberingRuleId,
+      params.categoryName.slice(0, 80) || 'Piagam',
+    )
+    .run();
+
+  return linkId;
 }
 
 export async function listAdminAwardRows(
   db: D1Database,
   params: { page: number; limit: number; eventId?: string; status?: string },
-): Promise<{ rows: DocumentRow[]; total: number }> {
+): Promise<{ rows: Array<DocumentRow & { event_slug: string }>; total: number }> {
   const conditions: string[] = [`d.document_type = 'award'`];
   const binds: unknown[] = [];
 
@@ -116,7 +261,7 @@ export async function listAdminAwardRows(
 
   const rows = await db
     .prepare(
-      `SELECT d.id, d.public_id, d.event_id, e.title AS event_title,
+      `SELECT d.id, d.public_id, d.event_id, e.title AS event_title, e.slug AS event_slug,
               d.participant_id, d.event_template_id, d.template_version_id,
               d.numbering_rule_id, d.document_type, d.document_number,
               d.verification_code, d.issuance_key, d.recipient_data_encrypted,
@@ -131,7 +276,7 @@ export async function listAdminAwardRows(
        LIMIT ?${binds.length + 1} OFFSET ?${binds.length + 2}`,
     )
     .bind(...binds, params.limit, offset)
-    .all<DocumentRow>();
+    .all<DocumentRow & { event_slug: string }>();
 
   return {
     rows: rows.results ?? [],

@@ -1,11 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import { ERROR_CODES } from '@shared/constants/api';
-import { AWARD_BULK_MAX_ROWS } from '@shared/schemas/awards';
+import { AWARD_BULK_MAX_ROWS, CreateManualAwardSchema } from '@shared/schemas/awards';
 import { parseAwardsCsv, sanitizeSpreadsheetCell } from '@shared/utils/csv-awards';
 import { createApp } from '@worker/app';
 
-describe('Phase 9 — Awards CSV Sanitization, Limits & Route Auth', () => {
+describe('Phase 9 — Awards Sanitization, Standalone Schema, Limits & Route Auth', () => {
   const app = createApp();
+
+  it('validates standalone manual award payload with dynamic customFields without eventId', () => {
+    const parsed = CreateManualAwardSchema.safeParse({
+      templateVersionId: 'tv-1',
+      numberingRuleId: 'nr-1',
+      eventId: null,
+      recipientName: 'Siti Aminah',
+      customFields: {
+        jabatan: 'Kader Posyandu',
+        desa: 'Sumbermanjing Kulon',
+        judul_inovasi: 'Posyandu Digital',
+      },
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.eventId).toBeNull();
+      expect(parsed.data.customFields.desa).toBe('Sumbermanjing Kulon');
+    }
+  });
 
   it('neutralizes spreadsheet formula injection characters', () => {
     expect(sanitizeSpreadsheetCell('=CMD("calc")')).toBe('CMD("calc")');

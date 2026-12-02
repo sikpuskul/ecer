@@ -1,0 +1,11 @@
+# Enforce consistent LF line endings across Windows/Linux/CI to match Prettier
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.pdf binary

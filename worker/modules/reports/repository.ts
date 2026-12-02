@@ -48,7 +48,8 @@ export async function getYearlyReportOverview(
         `SELECT e.id, e.event_start_at, c.name AS category_name
          FROM events e
          INNER JOIN event_categories c ON c.id = e.category_id
-         WHERE e.event_start_at >= ?1 AND e.event_start_at < ?2`,
+         WHERE e.slug != '__internal-piagam-mandiri__'
+           AND e.event_start_at >= ?1 AND e.event_start_at < ?2`,
       )
       .bind(startUtcIso, endUtcIso)
       .all<{ id: string; event_start_at: string; category_name: string }>(),
@@ -85,7 +86,8 @@ export async function getYearlyReportOverview(
                  WHERE d.event_id = e.id AND d.document_type = 'award' AND d.document_status != 'revoked') AS award_count
          FROM events e
          INNER JOIN event_categories c ON c.id = e.category_id
-         WHERE e.event_start_at >= ?1 AND e.event_start_at < ?2
+         WHERE e.slug != '__internal-piagam-mandiri__'
+           AND e.event_start_at >= ?1 AND e.event_start_at < ?2
          ORDER BY participant_count DESC, e.event_start_at DESC
          LIMIT 50`,
       )

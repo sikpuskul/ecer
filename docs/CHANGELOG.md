@@ -2,6 +2,14 @@
 
 Seluruh perubahan penting pada proyek ECER dicatat pada berkas ini.
 
+## [1.1.0] - 2026-12-02 (Dynamic Standalone Awards & Excel .xlsx Template)
+
+### Added & Changed
+
+- **Piagam Mandiri Tanpa Kegiatan**: endpoint `GET /api/v1/admin/awards/templates` kini memuat seluruh template Google Docs bertipe `award` secara langsung (beserta daftar placeholder dinamisnya) tanpa perlu membuat kegiatan atau menautkan di Form Builder; pilihan Kegiatan bersifat opsional.
+- **Form Manual Dinamis**: halaman `/admin/piagam` otomatis me-render input untuk seluruh placeholder dinamis (`participant_input`) yang terdeteksi pada template Google Docs terpilih dan menyimpannya ke `customFields`.
+- **Import & Export Template Excel (`.xlsx`) Dinamis**: mengganti tab CSV pada `/admin/piagam` dengan **Import Excel (`.xlsx`)** berbasis `read-excel-file` & `write-excel-file` (lazy-loaded khusus admin, 0 KB ke bundle publik), lengkap dengan tombol **Unduh Template Excel (.xlsx)** yang kolom & Sheet Panduannya otomatis mengikuti placeholder template serta berformat Text agar NIK/NIP tidak rusak.
+
 ## [1.0.0] - 2026-11-27 (Phase 12: Staging & Production Release)
 
 ### Added & Released

@@ -10,7 +10,7 @@ import { requireAdminAuth } from '../../middleware/auth';
 import { csrfOriginMiddleware } from '../../middleware/csrf';
 import { AppError } from '../../middleware/error-handler';
 import { processGenerationJob } from '../documents/service';
-import { listAwardEventTemplates } from './repository';
+import { listStandaloneAwardTemplates } from './repository';
 import {
   bulkImportAwards,
   getAdminAwardsList,
@@ -32,8 +32,7 @@ export function createAdminAwardsRoutes() {
 
   routes.get('/templates', async (c) => {
     const requestId = c.get('requestId');
-    const eventId = c.req.query('eventId')?.trim() || undefined;
-    const options = await listAwardEventTemplates(c.env.DB!, eventId);
+    const options = await listStandaloneAwardTemplates(c.env.DB!);
     c.header('Cache-Control', 'no-store');
     return c.json({ success: true as const, data: options, requestId }, 200);
   });
@@ -117,13 +116,13 @@ export function createAdminAwardsRoutes() {
 
     const result = await bulkImportAwards(c.env, {
       eventId: parsed.data.eventId,
-      eventTemplateId: parsed.data.eventTemplateId,
+      templateVersionId: parsed.data.templateVersionId,
+      numberingRuleId: parsed.data.numberingRuleId,
       rows: parsed.data.rows,
       adminId: admin.id,
       requestId,
     });
 
-    // Kick off first 2 jobs immediately; remaining jobs are processed by Cron
     for (const jobId of result.jobIds.slice(0, 2)) {
       c.executionCtx.waitUntil(processGenerationJob(c.env, jobId, requestId));
     }

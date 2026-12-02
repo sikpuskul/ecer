@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import type { DocumentStatus } from './documents';
+import type { TemplateValidationStatus } from './templates';
 
 export const AWARD_BULK_MAX_ROWS = 100;
+
+export const STANDALONE_AWARD_EVENT_SLUG = '__internal-piagam-mandiri__';
 
 export const DEFAULT_AWARD_CATEGORIES = [
   'Narasumber',
@@ -14,34 +17,44 @@ export const DEFAULT_AWARD_CATEGORIES = [
   'Kontributor',
 ] as const;
 
+export interface AwardDynamicField {
+  key: string;
+  label: string;
+  sourceKey: string;
+}
+
+export const CustomFieldsSchema = z
+  .record(z.string().trim().min(1).max(64), z.string().trim().max(500))
+  .optional()
+  .default({});
+
 export const BulkAwardRowSchema = z.object({
   recipientName: z
     .string()
     .trim()
     .min(2, 'Nama penerima minimal 2 karakter.')
     .max(160, 'Nama penerima maksimal 160 karakter.'),
-  awardCategory: z
-    .string()
-    .trim()
-    .min(2, 'Kategori penghargaan minimal 2 karakter.')
-    .max(120, 'Kategori penghargaan maksimal 120 karakter.'),
+  awardCategory: z.string().trim().max(120).optional().default(''),
   institution: z.string().trim().max(160).optional().default(''),
   email: z.string().trim().email('Format email tidak valid.').max(160).optional().or(z.literal('')),
   notes: z.string().trim().max(300).optional().default(''),
+  customFields: CustomFieldsSchema,
 });
 
 export type BulkAwardRow = z.infer<typeof BulkAwardRowSchema>;
 
 export const CreateManualAwardSchema = BulkAwardRowSchema.extend({
-  eventId: z.string().min(1, 'Kegiatan wajib dipilih.'),
-  eventTemplateId: z.string().min(1, 'Template piagam wajib dipilih.'),
+  templateVersionId: z.string().min(1, 'Template piagam wajib dipilih.'),
+  numberingRuleId: z.string().min(1, 'Aturan penomoran wajib dipilih.'),
+  eventId: z.string().trim().min(1).optional().nullable(),
 });
 
 export type CreateManualAwardInput = z.infer<typeof CreateManualAwardSchema>;
 
 export const BulkImportAwardsSchema = z.object({
-  eventId: z.string().min(1, 'Kegiatan wajib dipilih.'),
-  eventTemplateId: z.string().min(1, 'Template piagam wajib dipilih.'),
+  templateVersionId: z.string().min(1, 'Template piagam wajib dipilih.'),
+  numberingRuleId: z.string().min(1, 'Aturan penomoran wajib dipilih.'),
+  eventId: z.string().trim().min(1).optional().nullable(),
   rows: z
     .array(BulkAwardRowSchema)
     .min(1, 'Minimal 1 baris data penerima.')
@@ -51,26 +64,27 @@ export const BulkImportAwardsSchema = z.object({
 export type BulkImportAwardsInput = z.infer<typeof BulkImportAwardsSchema>;
 
 export const ImportAwardsFromParticipantsSchema = z.object({
-  eventId: z.string().min(1, 'Kegiatan wajib dipilih.'),
-  eventTemplateId: z.string().min(1, 'Template piagam wajib dipilih.'),
+  eventId: z.string().min(1, 'Kegiatan wajib dipilih untuk import dari peserta.'),
+  templateVersionId: z.string().min(1, 'Template piagam wajib dipilih.'),
+  numberingRuleId: z.string().min(1, 'Aturan penomoran wajib dipilih.'),
   participantIds: z
     .array(z.string().min(1))
     .min(1, 'Pilih minimal 1 peserta.')
     .max(AWARD_BULK_MAX_ROWS, `Maksimal ${AWARD_BULK_MAX_ROWS} peserta per batch.`),
   awardCategory: z.string().trim().min(2, 'Kategori penghargaan wajib diisi.').max(120),
   notes: z.string().trim().max(300).optional().default(''),
+  customFields: CustomFieldsSchema,
 });
 
 export type ImportAwardsFromParticipantsInput = z.infer<typeof ImportAwardsFromParticipantsSchema>;
 
 export interface AwardTemplateOption {
-  eventTemplateId: string;
-  eventId: string;
-  eventTitle: string;
-  eventCode: string;
+  templateId: string;
   templateName: string;
   templateVersionId: string;
-  numberingRuleId: string;
+  versionNumber: number;
+  validationStatus: TemplateValidationStatus;
+  dynamicFields: AwardDynamicField[];
 }
 
 export interface AdminAwardItem {
@@ -78,6 +92,7 @@ export interface AdminAwardItem {
   publicId: string;
   eventId: string;
   eventTitle: string;
+  isStandalone: boolean;
   documentNumber: string;
   verificationCode: string;
   recipientName: string;

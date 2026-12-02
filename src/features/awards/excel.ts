@@ -231,9 +231,25 @@ export async function parseAwardExcelFile(file: File): Promise<ExcelAwardParseRe
     });
 
     if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const fieldPath = issue?.path ?? [];
+      const fieldMap: Record<string, string> = {
+        recipientName: 'nama_lengkap',
+        awardCategory: 'kategori_penghargaan',
+        institution: 'instansi',
+        email: 'email',
+        notes: 'keterangan',
+      };
+      const fieldLabel =
+        fieldPath[0] === 'customFields' && typeof fieldPath[1] === 'string'
+          ? fieldPath[1]
+          : typeof fieldPath[0] === 'string'
+            ? (fieldMap[fieldPath[0]] ?? fieldPath[0])
+            : '';
+      const baseMsg = issue?.message ?? 'Format baris tidak valid.';
       errors.push({
         line: lineNum,
-        message: parsed.error.issues[0]?.message ?? 'Format baris tidak valid.',
+        message: fieldLabel ? `[${fieldLabel}] ${baseMsg}` : baseMsg,
       });
     } else {
       rows.push(parsed.data);

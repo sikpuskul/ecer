@@ -26,6 +26,31 @@ describe('Phase 9 — Awards Sanitization, Standalone Schema, Limits & Route Aut
     }
   });
 
+  it('accepts long awardCategory descriptions up to 500 chars and rejects >500 chars', () => {
+    const longCategory =
+      'Kinerja Terbaik Pertama dalam Upaya Penurunan Angka Kematian Ibu (AKI) dan Angka Kematian Bayi (AKB) Periode Januari s.d. September 2026';
+    expect(longCategory.length).toBeGreaterThan(120);
+
+    const ok = CreateManualAwardSchema.safeParse({
+      templateVersionId: 'tv-1',
+      numberingRuleId: 'nr-1',
+      recipientName: 'SULAIKAH, S.Tr. Keb.',
+      awardCategory: longCategory,
+    });
+    expect(ok.success).toBe(true);
+
+    const tooLong = CreateManualAwardSchema.safeParse({
+      templateVersionId: 'tv-1',
+      numberingRuleId: 'nr-1',
+      recipientName: 'SULAIKAH, S.Tr. Keb.',
+      awardCategory: 'A'.repeat(501),
+    });
+    expect(tooLong.success).toBe(false);
+    if (!tooLong.success) {
+      expect(tooLong.error.issues[0]?.message).toContain('500');
+    }
+  });
+
   it('neutralizes spreadsheet formula injection characters', () => {
     expect(sanitizeSpreadsheetCell('=CMD("calc")')).toBe('CMD("calc")');
     expect(sanitizeSpreadsheetCell('+1234')).toBe('1234');

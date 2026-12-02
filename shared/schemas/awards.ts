@@ -24,7 +24,10 @@ export interface AwardDynamicField {
 }
 
 export const CustomFieldsSchema = z
-  .record(z.string().trim().min(1).max(64), z.string().trim().max(500))
+  .record(
+    z.string().trim().min(1).max(64),
+    z.string().trim().max(500, 'Nilai kolom maksimal 500 karakter.'),
+  )
   .optional()
   .default({});
 
@@ -34,10 +37,21 @@ export const BulkAwardRowSchema = z.object({
     .trim()
     .min(2, 'Nama penerima minimal 2 karakter.')
     .max(160, 'Nama penerima maksimal 160 karakter.'),
-  awardCategory: z.string().trim().max(120).optional().default(''),
-  institution: z.string().trim().max(160).optional().default(''),
-  email: z.string().trim().email('Format email tidak valid.').max(160).optional().or(z.literal('')),
-  notes: z.string().trim().max(300).optional().default(''),
+  awardCategory: z
+    .string()
+    .trim()
+    .max(500, 'Kategori penghargaan maksimal 500 karakter.')
+    .optional()
+    .default(''),
+  institution: z.string().trim().max(160, 'Instansi maksimal 160 karakter.').optional().default(''),
+  email: z
+    .string()
+    .trim()
+    .email('Format email tidak valid.')
+    .max(160, 'Email maksimal 160 karakter.')
+    .optional()
+    .or(z.literal('')),
+  notes: z.string().trim().max(300, 'Catatan maksimal 300 karakter.').optional().default(''),
   customFields: CustomFieldsSchema,
 });
 
@@ -71,7 +85,11 @@ export const ImportAwardsFromParticipantsSchema = z.object({
     .array(z.string().min(1))
     .min(1, 'Pilih minimal 1 peserta.')
     .max(AWARD_BULK_MAX_ROWS, `Maksimal ${AWARD_BULK_MAX_ROWS} peserta per batch.`),
-  awardCategory: z.string().trim().min(2, 'Kategori penghargaan wajib diisi.').max(120),
+  awardCategory: z
+    .string()
+    .trim()
+    .min(2, 'Kategori penghargaan wajib diisi.')
+    .max(500, 'Kategori penghargaan maksimal 500 karakter.'),
   notes: z.string().trim().max(300).optional().default(''),
   customFields: CustomFieldsSchema,
 });
